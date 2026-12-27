@@ -60,6 +60,7 @@ add_library(foundation_pose_nvidia SHARED
   src/foundation_pose.cpp
   src/mesh.cpp
   src/pipeline_utils.cpp
+  src/symmetry.cpp
   src/tensorrt_runner.cu)
 
 target_include_directories(foundation_pose_nvidia
@@ -132,6 +133,18 @@ target_compile_options(foundation_pose_nvidia PRIVATE
 
 add_executable(foundation_pose_nvidia_cli tools/foundation_pose_cli.cpp)
 target_link_libraries(foundation_pose_nvidia_cli PRIVATE foundation_pose_nvidia)
+
+option(FOUNDATION_POSE_BUILD_TESTS "Build native tests" OFF)
+if(FOUNDATION_POSE_BUILD_TESTS)
+  enable_testing()
+  add_executable(test_symmetry tests/test_symmetry.cpp src/symmetry.cpp)
+  target_include_directories(test_symmetry PRIVATE include src)
+  add_test(NAME symmetry COMMAND test_symmetry)
+  add_executable(test_symmetry_tracking tests/test_symmetry_tracking.cpp)
+  target_link_libraries(test_symmetry_tracking PRIVATE foundation_pose_nvidia CUDA::cudart)
+  add_test(NAME symmetry_tracking COMMAND test_symmetry_tracking)
+  set_tests_properties(symmetry_tracking PROPERTIES SKIP_RETURN_CODE 77)
+endif()
 
 install(TARGETS foundation_pose_nvidia foundation_pose_nvidia_cli
   RUNTIME DESTINATION bin

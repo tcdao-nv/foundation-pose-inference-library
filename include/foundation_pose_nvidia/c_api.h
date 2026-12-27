@@ -329,11 +329,80 @@ FP_API int fp_prepare(fp_handle_t* handle,
 FP_API void fp_destroy(fp_handle_t* handle);
 
 /**
+ * @brief Set object-local symmetry alternatives, disabled by default.
+ *
+ * Use up to 64 strings such as {"x_180", "y_180"}. Each number adds one
+ * angle in degrees alongside zero. Combinations use Rz * Ry * Rx (up to 4096).
+ * One axis may use "full" for continuous rotation, e.g. "z_full". Rotations
+ * pass through the scaled mesh bounding-box center. NULL and count 0 disable.
+ *
+ * On re-registration the reported pose is the equivalent closest in rotation
+ * to the last output. Tracking holds this choice fixed. Only the raw estimate
+ * seeds the tracker. Scores are unchanged. Invalid poses with stabilization
+ * enabled fail the call without replacing the seed or previous output.
+ *
+ * Symmetry setters copy the inputs and replace the previous policy and
+ * output history on success, keeping the raw seed. For a group use a borrowed
+ * ::fp_group_handle between calls. Return 0 on success, nonzero on error.
+ */
+FP_API int fp_set_symmetry_axes(fp_handle_t* handle,
+                                const char* const* axes,
+                                size_t axis_count,
+                                char* error_buffer,
+                                size_t error_buffer_size);
+
+/** @brief Like ::fp_set_symmetry_axes with a shared axis point (three host
+ * floats in original mesh coordinates, metres). NULL uses the default center.
+ */
+FP_API int fp_set_symmetry_axes_at(fp_handle_t* handle,
+                                   const char* const* axes,
+                                   size_t axis_count,
+                                   const float* axis_point_m,
+                                   char* error_buffer,
+                                   size_t error_buffer_size);
+
+/**
+ * @brief Supply up to 256 row-major 4x4 rigid transforms in the original
+ * mesh frame, including translations in metres. Identity is implicit.
+ * continuous_axis and axis_point_m are optional host XYZ vectors. The point
+ * defaults to the scaled bounding-box center and requires an axis. Continuous
+ * spin is applied after each discrete transform. Empty inputs disable.
+ * @return 0 on success, nonzero on error.
+ */
+FP_API int fp_set_symmetry_policy(fp_handle_t* handle,
+                                  const float* discrete_row_major,
+                                  size_t count,
+                                  const float* continuous_axis,
+                                  const float* axis_point_m,
+                                  char* error_buffer,
+                                  size_t error_buffer_size);
+
+/** @brief Copy the current raw seed to 16 host floats (original mesh frame,
+ * row-major, metres). Returns nonzero if no seed exists or on other errors.
+ */
+FP_API int fp_get_raw_pose(const fp_handle_t* handle,
+                           float* pose_row_major,
+                           char* error_buffer,
+                           size_t error_buffer_size);
+
+/**
+ * @brief Clear tracking and output history (NULL), or set both from a known
+ * pose in the original mesh frame (16 host floats, row-major, metres).
+ * The pose must be rigid with positive depth. Select the estimator's CUDA
+ * device before restoring a pose. Symmetry configuration survives a reset.
+ * @return 0 on success, nonzero on error.
+ */
+FP_API int fp_reset_tracking(fp_handle_t* handle,
+                             const float* reference_pose_row_major,
+                             char* error_buffer,
+                             size_t error_buffer_size);
+
+/**
  * @brief Register (initial global pose estimate) on one RGB-D frame.
  *
  * Runs the full hypothesis search + refinement + scoring. Requires
- * fp_image_view_t::mask_u8. The result also becomes the seed for subsequent
- * ::fp_track_frame calls.
+ * fp_image_view_t::mask_u8. The raw winner seeds subsequent ::fp_track_frame
+ * calls even when ::fp_set_symmetry_axes changes the reported pose.
  *
  * @param[in]  handle             Estimator handle.
  * @param[in]  image              RGB-D frame with mask and intrinsics.
@@ -355,8 +424,8 @@ FP_API int fp_register_frame(fp_handle_t* handle,
 /**
  * @brief Track (refine from the previous pose) on one RGB-D frame.
  *
- * Cheap, high-rate refinement seeded from the last register/track pose; no mask
- * required. A prior successful ::fp_register_frame is required to seed tracking.
+ * Cheap, high-rate refinement from the last raw pose. No mask is required.
+ * Seed with ::fp_register_frame or ::fp_reset_tracking before tracking.
  *
  * @param[in]  handle             Estimator handle.
  * @param[in]  image              RGB-D frame with intrinsics (`mask_u8` may be `NULL`).
@@ -389,7 +458,9 @@ FP_API int fp_track_frame(fp_handle_t* handle,
  *
  * Per-object outcomes are reported through the `statuses` array
  * (::FP_OBJECT_OK / ::FP_OBJECT_FAILED / ::FP_OBJECT_SKIPPED); the call itself
- * returns the number of failed objects.
+ * returns the number of failed objects. Successful objects advance their
+ * tracking and output history independently. Read their results even on
+ * partial failure. Skips and failed pose validation leave history unchanged.
  * @{
  */
 
@@ -484,8 +555,8 @@ FP_API int fp_group_register_frame(fp_group_t* group,
 /**
  * @brief Track every active object on one shared RGB-D frame, concurrently.
  *
- * Each tracked object must have been seeded by a prior successful register
- * (group-level or via ::fp_group_handle).
+ * Each tracked object requires a successful registration or a reference pose
+ * supplied to ::fp_reset_tracking on its borrowed ::fp_group_handle.
  *
  * @param[in]  group              Estimator group.
  * @param[in]  image              Shared RGB-D frame with intrinsics (mask ignored).

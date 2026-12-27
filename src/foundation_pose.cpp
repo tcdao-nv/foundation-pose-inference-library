@@ -22,6 +22,7 @@
 #include "foundation_pose_nvidia/builtin_raster_renderer.hpp"
 #include "foundation_pose_nvidia/exception.hpp"
 #include "pipeline_utils.hpp"
+#include "symmetry.hpp"
 
 namespace foundation_pose_nvidia {
 namespace {
@@ -77,6 +78,14 @@ Vec3f transformPoint(const Mat4f& m, Vec3f p) {
       m(1, 0) * p.x + m(1, 1) * p.y + m(1, 2) * p.z + m(1, 3),
       m(2, 0) * p.x + m(2, 1) * p.y + m(2, 2) * p.z + m(2, 3),
   };
+}
+
+Vec3f checkedCenter(const Mat4f& pose, Vec3f mesh_center) {
+  const Vec3f t = transformPoint(pose, mesh_center);
+  if (!std::isfinite(t.x) || !std::isfinite(t.y) || !std::isfinite(t.z) || t.z <= 0) {
+    throw FoundationPoseError("Expected a finite tracking center with positive depth");
+  }
+  return t;
 }
 
 bool validReferenceDepth(float z, const Config& config) {
@@ -202,7 +211,8 @@ FoundationPose::FoundationPose(PreprocessedMesh mesh,
     : mesh_(std::move(mesh)),
       runtime_options_(std::move(runtime_options)),
       config_(config),
-      max_hypotheses_(maxHypothesesFor(config_)) {
+      max_hypotheses_(maxHypothesesFor(config_)),
+      symmetry_(std::make_unique<detail::SymmetryStabilizer>()) {
   if (!inference_runner || !renderer) {
     throw FoundationPoseError("FoundationPose requires inference and renderer backends");
   }
@@ -241,7 +251,8 @@ FoundationPose::FoundationPose(FoundationPose&& other) noexcept
       config_(other.config_),
       max_hypotheses_(std::exchange(other.max_hypotheses_, 0)),
       active_hypotheses_(std::exchange(other.active_hypotheses_, 0)),
-      has_previous_pose_(std::exchange(other.has_previous_pose_, false)),
+      raw_pose_(std::exchange(other.raw_pose_, std::nullopt)),
+      symmetry_(std::move(other.symmetry_)),
       stream_(std::move(other.stream_)),
       workspace_(std::move(other.workspace_)),
       device_mesh_(std::move(other.device_mesh_)),
@@ -262,7 +273,8 @@ FoundationPose& FoundationPose::operator=(FoundationPose&& other) noexcept {
     config_ = other.config_;
     max_hypotheses_ = std::exchange(other.max_hypotheses_, 0);
     active_hypotheses_ = std::exchange(other.active_hypotheses_, 0);
-    has_previous_pose_ = std::exchange(other.has_previous_pose_, false);
+    raw_pose_ = std::exchange(other.raw_pose_, std::nullopt);
+    symmetry_ = std::move(other.symmetry_);
     stream_ = std::move(other.stream_);
     workspace_ = std::move(other.workspace_);
     device_mesh_ = std::move(other.device_mesh_);
@@ -307,6 +319,42 @@ void FoundationPose::prepareForBatch(int batch_size) {
     throw FoundationPoseError("prepare batch size exceeds configured maximum");
   }
   inference_->prepareForBatch(batch_size);
+}
+
+void FoundationPose::setSymmetryAxes(const std::vector<std::string>& axes,
+                                     std::optional<Vec3f> axis_point_m) {
+  if (axes.empty() && axis_point_m) throw FoundationPoseError("An axis point requires an axis");
+  *symmetry_ = detail::SymmetryStabilizer::fromAxes(axes, axis_point_m.value_or(mesh_.center));
+}
+
+void FoundationPose::setSymmetryPolicy(std::span<const Mat4f> discrete,
+                                       std::optional<Vec3f> continuous_axis,
+                                       std::optional<Vec3f> axis_point_m) {
+  if (continuous_axis && !axis_point_m) axis_point_m = mesh_.center;
+  *symmetry_ = detail::SymmetryStabilizer(discrete, continuous_axis, axis_point_m);
+}
+
+void FoundationPose::resetTracking(std::optional<Mat4f> reference_pose) {
+  if (reference_pose) {
+    detail::SymmetryStabilizer::validatePose(*reference_pose);
+    // The tracker works in the centered frame: cam_T_obj * Trans(mesh center).
+    Mat4f centered = *reference_pose;
+    const Vec3f t = checkedCenter(centered, mesh_.center);
+    centered(0, 3) = t.x;
+    centered(1, 3) = t.y;
+    centered(2, 3) = t.z;
+    checkCuda(cudaMemcpyAsync(workspace_->previous_centered_pose.data(), centered.values.data(),
+                              16 * sizeof(float), cudaMemcpyHostToDevice, stream_->get()),
+              "upload tracking reference");
+    stream_->synchronize();
+  }
+  symmetry_->reset(reference_pose);
+  raw_pose_ = reference_pose;
+}
+
+Mat4f FoundationPose::rawPose() const {
+  if (!raw_pose_) throw FoundationPoseError("No tracking seed available");
+  return *raw_pose_;
 }
 
 PoseEstimate FoundationPose::registerFrame(const std::uint8_t* rgb_u8,
@@ -360,20 +408,7 @@ PoseEstimate FoundationPose::registerFrame(const std::uint8_t* rgb_u8,
                          mesh_.center, workspace_->best_result.as<DevicePoseResult>(),
                          stream_->get());
 
-  DevicePoseResult host_result;
-  checkCuda(cudaMemcpyAsync(&host_result, workspace_->best_result.data(), sizeof(host_result),
-                            cudaMemcpyDeviceToHost, stream_->get()),
-            "cudaMemcpyAsync best result");
-  stream_->synchronize();
-  checkCuda(cudaMemcpyAsync(workspace_->previous_centered_pose.data(),
-                            poses + host_result.index * 16, 16 * sizeof(float),
-                            cudaMemcpyDeviceToDevice, stream_->get()),
-            "cudaMemcpyAsync previous pose");
-  has_previous_pose_ = true;
-  PoseEstimate estimate;
-  estimate.pose = host_result.pose;
-  estimate.score = host_result.score;
-  return estimate;
+  return finishFrame(true);
 }
 
 PoseEstimate FoundationPose::trackFrame(const std::uint8_t* rgb_u8,
@@ -384,8 +419,8 @@ PoseEstimate FoundationPose::trackFrame(const std::uint8_t* rgb_u8,
                                         int n_refine) {
   validateFrame(rgb_u8, depth_m, nullptr, width, height, false);
   intrinsics = validateIntrinsics(intrinsics);
-  if (!has_previous_pose_) {
-    throw FoundationPoseError("No previous pose. Call registerFrame before trackFrame.");
+  if (!raw_pose_) {
+    throw FoundationPoseError("No previous pose. Register or supply a tracking reference first.");
   }
   const int refine_iters = n_refine >= 0 ? n_refine : config_.n_track_iters;
   uploadFrameToDevice(rgb_u8, depth_m, nullptr, width, height, *workspace_,
@@ -405,8 +440,7 @@ PoseEstimate FoundationPose::trackFrame(const std::uint8_t* rgb_u8,
   selectBestPoseOnDevice(poses, workspace_->scores.as<float>(), 1, mesh_.center,
                          workspace_->best_result.as<DevicePoseResult>(),
                          stream_->get());
-  copyPoseOnDevice(poses, workspace_->previous_centered_pose.as<float>(), stream_->get());
-  return readBestResult();
+  return finishFrame(false);
 }
 
 void FoundationPose::validateFrame(const std::uint8_t* rgb_u8,
@@ -537,16 +571,26 @@ void FoundationPose::destroyRefinementGraph() noexcept {
   graph_image_height_ = 0;
 }
 
-PoseEstimate FoundationPose::readBestResult() {
+PoseEstimate FoundationPose::finishFrame(bool registration) {
+  const float* poses = workspace_->poses.as<float>();
+  float* seed = workspace_->previous_centered_pose.as<float>();
+  // Preserve the original tracking copy and synchronization order when disabled.
+  const bool defer_seed = registration || symmetry_->enabled();
+  if (!defer_seed) copyPoseOnDevice(poses, seed, stream_->get());
+
   DevicePoseResult result;
   checkCuda(cudaMemcpyAsync(&result, workspace_->best_result.data(), sizeof(result),
                             cudaMemcpyDeviceToHost, stream_->get()),
             "cudaMemcpyAsync best result");
   stream_->synchronize();
-  PoseEstimate estimate;
-  estimate.pose = result.pose;
-  estimate.score = result.score;
-  return estimate;
+  // Validate both poses before changing either history. The device seed is
+  // always the raw centered winner, even when a different pose is reported.
+  const auto next = symmetry_->preview(result.pose, registration);
+  if (symmetry_->enabled()) checkedCenter(result.pose, mesh_.center);
+  if (defer_seed) copyPoseOnDevice(poses + result.index * 16, seed, stream_->get());
+  symmetry_->commit(next);
+  raw_pose_ = result.pose;
+  return {next.pose, result.score};
 }
 
 }  // namespace foundation_pose_nvidia

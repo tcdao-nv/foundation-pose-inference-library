@@ -54,7 +54,7 @@ detector/segmenter.
                ▼                      └────────────────┘
  OUTPUT
    pose  4×4 row-major object-to-camera SE(3), translation in meters
-   score confidence of the best hypothesis      (the pose also seeds tracking)
+   score confidence of the best hypothesis      (the raw winner seeds tracking)
 ```
 
 ### Track Mode
@@ -92,6 +92,12 @@ seed for the next frame.
 
 Track mode runs a single pose, while register mode refines and scores many
 hypotheses in one batch.
+
+With [symmetry stabilization](SYMMETRY.md) enabled, the estimator chooses an
+equivalent output after re-registration and applies the same object-local
+transform during tracking. The raw centered pose stays on the feedback path.
+The CPU validates the raw and reported poses before updating the tracking seed
+and the last reported orientation. Each group object owns its own history.
 
 ## Integration Workflows
 

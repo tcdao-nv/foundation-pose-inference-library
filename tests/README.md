@@ -1,5 +1,34 @@
 # Tests
 
+## Symmetry stabilization
+
+Run the C++20 geometry tests and Python binding tests on a CPU without a
+model or a CUDA build. The Python tests use NumPy and mock the C library.
+
+```bash
+mkdir -p build
+c++ -std=c++20 -Iinclude -Isrc src/symmetry.cpp tests/test_symmetry.cpp -o build/test_symmetry
+build/test_symmetry
+python3 -m unittest discover -s tests -p 'test_symmetry_policy.py'
+```
+
+These cover off-center rotations, explicit angles and combinations, continuous
+spin, BOP transforms, invalid poses, queued settings and group error reporting.
+To exercise the real CUDA seed with synthetic data and mock networks, build
+the native tests in the development container.
+
+```bash
+cmake -S . -B build -DFOUNDATION_POSE_BUILD_TESTS=ON
+cmake --build build -j
+ctest --test-dir build -R symmetry --output-on-failure
+```
+
+For real TensorRT inference, set `FP_LIBRARY`, `FP_CAD_PATH` (a mesh in
+millimetres), `FP_REFINE_MODEL_PATH`, `FP_SCORE_MODEL_PATH` and
+`FP_ENGINE_CACHE_DIR`. Run `FP_TEST_GPU=1 python3 tests/test_symmetry_policy.py`.
+This checks raw tracking against the disabled path, restores a reference pose
+and verifies successful outputs remain accessible when a second object fails.
+
 ## Smoke test
 
 Quick sanity check that the built library and TensorRT engines work end-to-end:

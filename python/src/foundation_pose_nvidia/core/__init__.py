@@ -6,6 +6,7 @@ from foundation_pose_nvidia.core.config import Precision, RuntimeConfig
 from foundation_pose_nvidia.core.estimator import Estimator
 from foundation_pose_nvidia.core.frame import RgbdFrame
 from foundation_pose_nvidia.core.multi_object import (
+    GroupInferenceError,
     MultiObjectEstimator,
     MultiObjectPoseEstimate,
     ObjectSpec,
@@ -17,6 +18,7 @@ from foundation_pose_nvidia.core.types import PoseEstimate
 __all__ = [
     "Estimator",
     "EstimatorOptions",
+    "GroupInferenceError",
     "MultiObjectEstimator",
     "MultiObjectPoseEstimate",
     "ObjectSpec",

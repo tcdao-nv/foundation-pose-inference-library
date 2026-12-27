@@ -11,6 +11,7 @@
 #include <format>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -21,6 +22,7 @@
 
 #include "foundation_pose_nvidia/foundation_pose.hpp"
 #include "foundation_pose_nvidia/exception.hpp"
+#include "symmetry.hpp"
 
 using foundation_pose_nvidia::CameraIntrinsics;
 using foundation_pose_nvidia::Config;
@@ -30,6 +32,8 @@ using foundation_pose_nvidia::Mat4f;
 using foundation_pose_nvidia::ModelFreeReferenceView;
 using foundation_pose_nvidia::RuntimeOptions;
 using foundation_pose_nvidia::TensorrtPrecision;
+using foundation_pose_nvidia::Vec3f;
+using foundation_pose_nvidia::detail::SymmetryStabilizer;
 
 struct fp_handle {
   std::unique_ptr<FoundationPose> estimator;
@@ -49,6 +53,23 @@ void writeError(char* buffer, size_t size, std::string_view message) {
   const std::size_t count = std::min(size - 1, message.size());
   std::memcpy(buffer, message.data(), count);
   buffer[count] = '\0';
+}
+
+std::optional<Vec3f> optionalVector(const float* v) {
+  if (!v) return std::nullopt;
+  return Vec3f{v[0], v[1], v[2]};
+}
+
+int withEstimator(const fp_handle_t* handle, char* error, size_t size, auto operation) {
+  try {
+    if (!handle || !handle->estimator) throw FoundationPoseError("Invalid handle");
+    operation(*handle->estimator);
+    writeError(error, size, "");
+    return 0;
+  } catch (const std::exception& e) {
+    writeError(error, size, e.what());
+    return 1;
+  }
 }
 
 std::string strOrEmpty(const char* value) {
@@ -218,7 +239,7 @@ int runGroup(fp_group* group,
       status[i] = FP_OBJECT_SKIPPED;
       continue;
     }
-    workers.emplace_back([group, i, results, &status, &errors, &evaluate]() {
+    auto worker = [group, i, results, &status, &errors, &evaluate]() {
       try {
         cudaError_t cuda_status = cudaSetDevice(group->device_ids[i]);
         if (cuda_status != cudaSuccess) {
@@ -233,7 +254,14 @@ int runGroup(fp_group* group,
         status[i] = FP_OBJECT_FAILED;
         errors[i] = e.what();
       }
-    });
+    };
+    // A launch failure must not hide results already committed by other workers.
+    try {
+      workers.emplace_back(worker);
+    } catch (const std::exception& e) {
+      status[i] = FP_OBJECT_FAILED;
+      errors[i] = e.what();
+    }
   }
   for (std::jthread& worker : workers) {
     worker.join();
@@ -352,6 +380,60 @@ int fp_prepare(fp_handle_t* handle,
 
 void fp_destroy(fp_handle_t* handle) {
   delete handle;
+}
+
+int fp_set_symmetry_axes(fp_handle_t* handle, const char* const* axes, size_t axis_count,
+                         char* error_buffer, size_t error_buffer_size) {
+  return fp_set_symmetry_axes_at(handle, axes, axis_count, nullptr, error_buffer, error_buffer_size);
+}
+
+int fp_set_symmetry_axes_at(fp_handle_t* handle, const char* const* axes, size_t axis_count,
+                            const float* axis_point_m, char* error_buffer, size_t error_buffer_size) {
+  return withEstimator(handle, error_buffer, error_buffer_size, [&](FoundationPose& estimator) {
+    if (axis_count > SymmetryStabilizer::kMaxAxes || (axis_count && !axes)) {
+      throw FoundationPoseError("Expected up to 64 symmetry axis strings");
+    }
+    std::vector<std::string> specs;
+    specs.reserve(axis_count);
+    for (size_t i = 0; i < axis_count; ++i) {
+      if (!axes[i]) throw FoundationPoseError("Null symmetry axis string");
+      specs.emplace_back(axes[i]);
+    }
+    estimator.setSymmetryAxes(specs, optionalVector(axis_point_m));
+  });
+}
+
+int fp_set_symmetry_policy(fp_handle_t* handle, const float* discrete_row_major, size_t count,
+                           const float* continuous_axis, const float* axis_point_m,
+                           char* error_buffer, size_t error_buffer_size) {
+  return withEstimator(handle, error_buffer, error_buffer_size, [&](FoundationPose& estimator) {
+    if (count > SymmetryStabilizer::kMaxDiscrete || (count && !discrete_row_major)) {
+      throw FoundationPoseError("Expected up to 256 row-major symmetry transforms");
+    }
+    std::vector<Mat4f> discrete(count);
+    for (size_t i = 0; i < count; ++i) {
+      discrete[i] = makeMat4OrIdentity(discrete_row_major + 16 * i);
+    }
+    estimator.setSymmetryPolicy(discrete, optionalVector(continuous_axis), optionalVector(axis_point_m));
+  });
+}
+
+int fp_get_raw_pose(const fp_handle_t* handle, float* pose_row_major,
+                    char* error_buffer, size_t error_buffer_size) {
+  return withEstimator(handle, error_buffer, error_buffer_size, [&](const FoundationPose& estimator) {
+    if (!pose_row_major) throw FoundationPoseError("A pose output buffer is required");
+    const auto raw = estimator.rawPose();
+    std::copy(raw.values.begin(), raw.values.end(), pose_row_major);
+  });
+}
+
+int fp_reset_tracking(fp_handle_t* handle, const float* reference_pose_row_major,
+                      char* error_buffer, size_t error_buffer_size) {
+  return withEstimator(handle, error_buffer, error_buffer_size, [&](FoundationPose& estimator) {
+    std::optional<Mat4f> reference;
+    if (reference_pose_row_major) reference = makeMat4OrIdentity(reference_pose_row_major);
+    estimator.resetTracking(reference);
+  });
 }
 
 int fp_register_frame(fp_handle_t* handle,
@@ -486,6 +568,7 @@ int fp_group_register_frame(fp_group_t* group,
         });
   } catch (const std::exception& e) {
     writeError(error_buffer, error_buffer_size, e.what());
+    if (group && statuses) std::fill_n(statuses, group->handles.size(), FP_OBJECT_FAILED);
     return group == nullptr ? 1 : static_cast<int>(group->handles.size());
   }
 }
@@ -515,6 +598,7 @@ int fp_group_track_frame(fp_group_t* group,
                     });
   } catch (const std::exception& e) {
     writeError(error_buffer, error_buffer_size, e.what());
+    if (group && statuses) std::fill_n(statuses, group->handles.size(), FP_OBJECT_FAILED);
     return group == nullptr ? 1 : static_cast<int>(group->handles.size());
   }
 }

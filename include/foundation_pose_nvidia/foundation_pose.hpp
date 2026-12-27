@@ -9,6 +9,8 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <string>
+#include <vector>
 
 #include "foundation_pose_nvidia/config.hpp"
 #include "foundation_pose_nvidia/cuda_pipeline.hpp"
@@ -20,6 +22,10 @@
 #include "foundation_pose_nvidia/types.hpp"
 
 namespace foundation_pose_nvidia {
+
+namespace detail {
+class SymmetryStabilizer;
+}
 
 class FoundationPose {
  public:
@@ -45,6 +51,21 @@ class FoundationPose {
       Config config = {});
 
   void prepareForBatch(int batch_size);
+
+  // Configure one instance between frames. Both setters replace the previous
+  // policy and clear its output history, preserving the raw tracking seed.
+  // Numeric angles are explicit alternatives. Empty axes disable stabilization.
+  void setSymmetryAxes(const std::vector<std::string>& axes,
+                       std::optional<Vec3f> axis_point_m = std::nullopt);
+  // Original mesh frame, metres. Identity is implicit. The default axis point
+  // is the scaled bounding-box center. Explicit matrices are used as supplied.
+  void setSymmetryPolicy(std::span<const Mat4f> discrete,
+                         std::optional<Vec3f> continuous_axis = std::nullopt,
+                         std::optional<Vec3f> axis_point_m = std::nullopt);
+  // A supplied original-frame pose becomes both raw seed and output anchor.
+  // With no argument, tracking requires a fresh registration.
+  void resetTracking(std::optional<Mat4f> reference_pose = std::nullopt);
+  Mat4f rawPose() const;
 
   PoseEstimate registerFrame(const std::uint8_t* rgb_u8,
                              const float* depth_m,
@@ -92,14 +113,15 @@ class FoundationPose {
                               int image_height,
                               CameraIntrinsics intrinsics);
   void destroyRefinementGraph() noexcept;
-  PoseEstimate readBestResult();
+  PoseEstimate finishFrame(bool registration);
 
   PreprocessedMesh mesh_;
   RuntimeOptions runtime_options_;
   Config config_;
   int max_hypotheses_ = 0;
   int active_hypotheses_ = 0;
-  bool has_previous_pose_ = false;
+  std::optional<Mat4f> raw_pose_;
+  std::unique_ptr<detail::SymmetryStabilizer> symmetry_;
 
   std::unique_ptr<CudaStream> stream_;
   std::unique_ptr<GpuWorkspace> workspace_;

@@ -71,3 +71,11 @@ depth in meters); they are validated, never converted. `intrinsics` stays host.
 
 See [`example/python/fp_single_object_app/`](../example/python/fp_single_object_app/)
 for a full, runnable synthetic-frame demo.
+
+## Symmetric objects
+
+Call `est.set_symmetry_axes(["z_180"])` before registering a part that looks
+the same after a half turn. Inspect `result.pose` for the reported pose and
+`result.raw_pose` for the estimate that seeds tracking. Use `est.reset_tracking()`
+when switching instances. See [symmetry stabilization](../doc/SYMMETRY.md)
+for BOP transforms, explicit axis points and per-object results on group errors.

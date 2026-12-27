@@ -6,11 +6,14 @@ from __future__ import annotations
 
 import ctypes as C
 import time
+from collections.abc import Sequence
 from typing import Any
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from foundation_pose_nvidia.bindings import Config, CreateOptions, FPLibrary, PoseResult, load_library
+from foundation_pose_nvidia.bindings._symmetry import SymmetryPolicy
 from foundation_pose_nvidia.core.config import RuntimeConfig
 from foundation_pose_nvidia.exceptions import FoundationPoseError
 from foundation_pose_nvidia.core.frame import RgbdFrame
@@ -32,6 +35,7 @@ class Estimator:
         prepare_track_batch: bool = False,
     ):
         self.handle = None
+        self._symmetry_enabled = False
         self._owns_library = library is None
         self.library = library or load_library(print_build_info=True)
         self.lib = self.library.cdll
@@ -89,6 +93,40 @@ class Estimator:
     @property
     def config(self) -> Config:
         return self._config
+
+    def set_symmetry_axes(
+        self, axes: Sequence[str], *, axis_point_m: ArrayLike | None = None
+    ) -> None:
+        """Choose equivalent outputs on re-registration. Empty axes disable alignment.
+
+        Numeric alternatives are explicit (z_90 adds only 90 degrees). A full
+        axis such as z_full allows any angle. Axes pass through the scaled mesh
+        bounding-box center unless a point in meters is supplied.
+        """
+        self._set_symmetry(SymmetryPolicy.from_axes(axes, axis_point_m))
+
+    def set_symmetry_policy(
+        self,
+        *,
+        symmetry_transforms: ArrayLike = (),
+        continuous_axis: ArrayLike | None = None,
+        axis_point_m: ArrayLike | None = None,
+    ) -> None:
+        """Set (N, 4, 4) mesh-frame transforms and/or a continuous axis, or disable.
+
+        Use meters for translations and the optional point on the continuous
+        axis. Omit the point to use the mesh center. Identity is implicit.
+        """
+        policy = SymmetryPolicy.from_transforms(symmetry_transforms, continuous_axis, axis_point_m)
+        self._set_symmetry(policy)
+
+    def _set_symmetry(self, policy: SymmetryPolicy | None) -> None:
+        self.library.set_symmetry_policy(self.handle, policy)
+        self._symmetry_enabled = policy is not None
+
+    def reset_tracking(self, pose: ArrayLike | None = None) -> None:
+        """Clear tracking or restore a 4x4 object-to-camera pose as both anchor and seed."""
+        self.library.reset_tracking(self.handle, pose)
 
     def _prepare(self, batch_size: int) -> None:
         err = C.create_string_buffer(4096)
@@ -201,7 +239,7 @@ class Estimator:
         elapsed = time.perf_counter() - start
         if status != 0:
             raise FoundationPoseError(err.value.decode("utf-8"))
-        return PoseEstimate.from_ctypes(result.pose_row_major, result.score, elapsed)
+        return self._estimate(result, elapsed)
 
     def _track_view(self, view: Any, n_refine: int) -> PoseEstimate:
         result = PoseResult()
@@ -220,4 +258,8 @@ class Estimator:
         elapsed = time.perf_counter() - start
         if status != 0:
             raise FoundationPoseError(err.value.decode("utf-8"))
-        return PoseEstimate.from_ctypes(result.pose_row_major, result.score, elapsed)
+        return self._estimate(result, elapsed)
+
+    def _estimate(self, result: PoseResult, elapsed: float) -> PoseEstimate:
+        raw = self.library.get_raw_pose(self.handle) if self._symmetry_enabled else None
+        return PoseEstimate.from_ctypes(result.pose_row_major, result.score, elapsed, raw)

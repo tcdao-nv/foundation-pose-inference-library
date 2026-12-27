@@ -164,6 +164,14 @@ def main() -> int:
     print(f"group register of {len(obj_ids)} objects: {(time.perf_counter()-start)*1000:.0f} ms")
     assert all(s == 0 for s in statuses), f"unexpected statuses: {list(statuses)}"
 
+    # A bad shared input before worker dispatch must not leave stale OK entries.
+    invalid = rb.ImageView()
+    for fn, args_in in ((lib.fp_group_register_frame, (mask_ptrs, -1, -1)),
+                        (lib.fp_group_track_frame, (None, -1))):
+        statuses[:] = [0] * len(obj_ids)
+        rc = fn(group, C.byref(invalid), *args_in, results, statuses, err, len(err))
+        assert rc == len(obj_ids) and all(s == 1 for s in statuses)
+
     # Correctness: single-object register on the same estimator is deterministic
     # and must reproduce the group result exactly.
     for i, obj_id in enumerate(obj_ids):

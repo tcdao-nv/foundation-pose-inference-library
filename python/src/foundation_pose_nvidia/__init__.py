@@ -14,6 +14,7 @@ from foundation_pose_nvidia.bindings import FPLibrary, load_library
 from foundation_pose_nvidia.core import (
     Estimator,
     EstimatorOptions,
+    GroupInferenceError,
     MultiObjectEstimator,
     MultiObjectPoseEstimate,
     ObjectSpec,
@@ -31,6 +32,7 @@ __all__ = [
     "FPLibrary",
     "FoundationPoseError",
     "LibraryNotFoundError",
+    "GroupInferenceError",
     "MultiObjectEstimator",
     "MultiObjectPoseEstimate",
     "ObjectSpec",
