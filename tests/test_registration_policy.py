@@ -189,16 +189,23 @@ class TestRegistrationPolicy(unittest.TestCase):
             self.lib.fp_group_handle.assert_not_called()
             self.lib.fp_set_early_selection.assert_not_called()
 
-    def test_ambiguous_name_destroys_group(self):
-        est, inputs = self.group_estimator()
-        inputs[1][1].name = "left"
-        with patch("ctypes.CDLL", return_value=self.lib), est:
-            est.set_early_selection("left", 3)
-            with self.assertRaisesRegex(ValueError, "exactly one"):
-                est.register(*inputs)
-            self.lib.fp_group_register_frame.assert_not_called()
-            self.lib.fp_set_early_selection.assert_not_called()
-        self.lib.fp_group_destroy.assert_called_once_with(8)
+    def test_unmatched_pending_name_creates_no_group(self):
+        for case, second_name, pending in (("missing", "right", "typo"),
+                                           ("duplicate", "left", "left")):
+            with self.subTest(case=case):
+                self.lib.reset_mock()
+                est, inputs = self.group_estimator()
+                inputs[1][1].name = second_name
+                with patch("ctypes.CDLL", return_value=self.lib), est:
+                    est.set_early_selection(pending, 3)
+                    with self.assertRaisesRegex(ValueError, "exactly one"):
+                        est.register(*inputs)
+                    self.lib.fp_group_create.assert_not_called()
+                    # Cancelling the bad request makes the estimator usable again.
+                    est.set_early_selection(pending, 0)
+                    est.register(*inputs)
+                    self.lib.fp_group_create.assert_called_once()
+                    self.lib.fp_set_early_selection.assert_not_called()
 
     def test_failed_group_policy_is_retried(self):
         est, inputs = self.group_estimator()

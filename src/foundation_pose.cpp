@@ -410,20 +410,23 @@ PoseEstimate FoundationPose::registerFrameImpl(
                              workspace_->network_observed.as<float>(), scores,
                              active_hypotheses_, stream_->get());
   };
-  auto select = [&](const float* candidates, int count) {
-    selectBestPoseOnDevice(candidates, scores, count, mesh_.center,
+  auto select = [&](const float* candidates, const float* candidate_scores, int count) {
+    selectBestPoseOnDevice(candidates, candidate_scores, count, mesh_.center,
                            workspace_->best_result.as<DevicePoseResult>(), stream_->get());
     return readBestResult();
   };
 
   scoreAll();
   float* candidates = poses;
+  float* candidate_scores = scores;
   const bool check_rotation = early && has_previous_pose_ && fallback_rotation_deg.has_value();
   Mat4f previous;
   if (early) {
     // Refine a copy so a retry can resume the entire pool at the selection round.
     candidates = workspace_->early_winner.as<float>();
-    extractBestPoseOnDevice(poses, scores, active_hypotheses_, candidates, stream_->get());
+    candidate_scores = workspace_->early_winner_score.as<float>();
+    extractBestPoseOnDevice(poses, scores, active_hypotheses_, candidates, candidate_scores,
+                            stream_->get());
     runRefinementLoop(candidates, refine_iters - full_rounds, 1, width, height, intrinsics);
     if (check_rotation) {
       checkCuda(cudaMemcpyAsync(previous.values.data(), workspace_->previous_centered_pose.data(),
@@ -432,7 +435,7 @@ PoseEstimate FoundationPose::registerFrameImpl(
     }
   }
 
-  auto result = select(candidates, early ? 1 : active_hypotheses_);
+  auto result = select(candidates, candidate_scores, early ? 1 : active_hypotheses_);
   const bool retry = check_rotation &&
                      rotationDifferenceDeg(previous, result.pose) > *fallback_rotation_deg;
   if (retry) {
@@ -440,7 +443,7 @@ PoseEstimate FoundationPose::registerFrameImpl(
                       width, height, intrinsics);
     scoreAll();
     candidates = poses;
-    result = select(candidates, active_hypotheses_);
+    result = select(candidates, scores, active_hypotheses_);
   }
 
   // Commit exactly once, even if the full result still differs from the prior pose.

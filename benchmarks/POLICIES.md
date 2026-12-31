@@ -157,6 +157,26 @@ but raised p95. Tracking AR changed by -0.082 percentage points from
 stock (paired 95% interval -0.199 to +0.007, resampling the 12 scenes
 20,000 times with target counts as weights, NumPy seed 20261220).
 
+### Retries on symmetric objects
+
+The fallback compares raw rotations, so an equivalent pose of a symmetric
+object can trigger a retry. We recomputed the angle for each recorded refresh
+using the nearest equivalent of the early pose under the YCB-V model
+symmetries, sampling continuous symmetries every degree. The last column
+counts the retries that still exceed 90°.
+
+| Tracks | Refreshes | Retries | Retry rate | Over 90° from every equivalent |
+| --- | ---: | ---: | ---: | ---: |
+| Symmetric (14) | 819 | 190 | 23.2% | 4 |
+| Asymmetric (41) | 2,251 | 29 | 1.3% | 29 |
+| All (55) | 3,070 | 219 | 7.1% | 33 |
+
+Equivalent poses therefore account for 186 of the 219 retries. This recount
+uses the recorded tracks. It does not rerun tracking with a symmetry-aware
+check.
+
+### Shifted refresh schedule
+
 As a sensitivity check, we kept frame 1 as the seed and shifted refreshes
 from frames 31, 61, … to 16, 46, … in a separate run of the same videos.
 Stock, round three and round three with fallback had 31, 29 and 12 asymmetric

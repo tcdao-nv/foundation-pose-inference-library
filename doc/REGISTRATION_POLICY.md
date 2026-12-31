@@ -49,6 +49,13 @@ when it still implies a large change. This lets a new registration correct
 an old error. Only the accepted pose seeds tracking. A retry can take longer
 than stock registration.
 
+**The angle check does not account for object symmetry.** For a symmetric
+object, an equivalent pose can differ by more than the angle and trigger an
+unnecessary retry. The retry does not favor the equivalent pose nearest the
+previous one, so the reported orientation can still jump. Omit the angle for
+symmetric objects if the extra latency matters more than fewer jumps. See the
+[retry breakdown](../benchmarks/POLICIES.md#retries-on-symmetric-objects).
+
 - The selection round persists until changed. Zero disables it and negative
   rounds are invalid. One hypothesis or a round at or beyond `n_refine`
   uses the default schedule.

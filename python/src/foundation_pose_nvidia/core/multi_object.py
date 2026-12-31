@@ -100,6 +100,13 @@ class MultiObjectEstimator:
     def __exit__(self, *_: object) -> None:
         self.close()
 
+    @staticmethod
+    def _object_index(objects: list[ObjectSpec], name: str) -> int:
+        indices = [i for i, obj in enumerate(objects) if obj.name == name]
+        if len(indices) != 1:
+            raise ValueError(f"Expected exactly one object named {name!r}")
+        return indices[0]
+
     def set_early_selection(self, object_name: str, selection_round: int) -> None:
         """Set the scoring round for one uniquely named object before or after group creation.
 
@@ -117,10 +124,8 @@ class MultiObjectEstimator:
                 self._pending_selection_rounds.pop(object_name, None)
             return
 
-        indices = [i for i, obj in enumerate(self.objects) if obj.name == object_name]
-        if len(indices) != 1:
-            raise ValueError(f"Expected exactly one object named {object_name!r}")
-        handle = self.lib.fp_group_handle(self.group, indices[0])
+        index = self._object_index(self.objects, object_name)
+        handle = self.lib.fp_group_handle(self.group, index)
         self.library.set_early_selection(handle, selection_round)
 
     def _create_group(self, frame: Any, objects: list[ObjectSpec]) -> None:
@@ -128,6 +133,10 @@ class MultiObjectEstimator:
             if [obj.name for obj in objects] != [obj.name for obj in self.objects]:
                 raise ValueError("Cannot reuse a multi-object group with different objects")
             return
+
+        # Reject unmatched names before paying for native group creation.
+        for name in self._pending_selection_rounds:
+            self._object_index(objects, name)
 
         self.library = load_library(self.options.library_path, print_build_info=False)
         self.library.bind_group_api(len(objects))

@@ -46,6 +46,7 @@ struct Runner final : fp::IInferenceRunner {
   const std::array<float, 4> final_scores{0.95f, 0.8f, 0.7f, 0.2f};
   std::array<float, 3> singleton_turn{};
   bool fail_rescore = false;
+  const float* device_scores = nullptr;
   const std::array<float, 12> shift{0.1f, 0, 0, 0.1f, 0, 0, 0.1f, 0, 0, 0.1f, 0, 0};
 
   void enqueueRefine(const float*, const float*, float* translation, float* rotation,
@@ -65,6 +66,7 @@ struct Runner final : fp::IInferenceRunner {
   void enqueueScore(const float*, const float*, float* out, int batch,
                     cudaStream_t stream) override {
     calls.push_back(-batch);
+    device_scores = out;
     const bool rescore = std::count(calls.begin(), calls.end(), -batch) == 2;
     if (rescore && fail_rescore) throw fp::FoundationPoseError("test rescore failed");
     const auto& logits = rescore ? final_scores : scores;
@@ -131,6 +133,10 @@ void testRegistration() {
   estimator.setEarlySelection(3);
   const auto seed = guarded(90);
   expect(!used && net.calls == early, "first registration should have no fallback");
+  std::array<float, 4> pool_scores{};
+  fp::checkCuda(cudaMemcpy(pool_scores.data(), net.device_scores, sizeof(pool_scores),
+                           cudaMemcpyDeviceToHost), "read pool scores");
+  expect(pool_scores == net.scores, "early selection modified the pool scores");
   estimator.setEarlySelection(0);
   used = true;
   expectPose(guarded(90), seed);
